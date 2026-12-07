@@ -17,6 +17,7 @@ import android.os.Message;
 import android.os.Environment;
 import android.webkit.CookieManager;
 import android.webkit.MimeTypeMap;
+import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -56,6 +57,7 @@ public class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION_CODE = 1001;
     private static final int FILE_CHOOSER_CODE = 1002;
     private static final int STORAGE_PERMISSION_CODE = 1003;
+    private static final int MICROPHONE_PERMISSION_CODE = 1004;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -63,6 +65,7 @@ public class MainActivity extends Activity {
     private String pendingDownloadUrl;
     private String pendingDownloadContentDisposition;
     private String pendingDownloadMimetype;
+    private PermissionRequest pendingMicrophoneRequest;
     private String softkeysScript;
     private final Yapchik.StateListener softkeyStateListener = active -> syncNativeSoftkeys();
 
@@ -110,6 +113,16 @@ public class MainActivity extends Activity {
         if (requestCode == NOTIFICATION_PERMISSION_CODE) {
             // Permission granted or denied - service will work either way on older Android
             // On Android 13+ without permission, notifications won't show but service still runs
+        } else if (requestCode == MICROPHONE_PERMISSION_CODE) {
+            PermissionRequest request = pendingMicrophoneRequest;
+            pendingMicrophoneRequest = null;
+            if (request == null) return;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                request.grant(request.getResources());
+            } else {
+                request.deny();
+                JtechSoftkeys.message(this, "Microphone permission required for dictation");
+            }
         } else if (requestCode == STORAGE_PERMISSION_CODE) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 if (pendingDownloadUrl != null) {
@@ -318,6 +331,41 @@ public class MainActivity extends Activity {
                 return true;
             }
 
+            /**
+             * The forum's dictation asks for the microphone: granted to the forum's own pages
+             * once Android's permission is given (asked for the first time it is needed).
+             */
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> {
+                    String[] resources = request.getResources();
+                    boolean audioOnly = resources.length == 1
+                            && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
+                    if (!audioOnly || !isForum(request.getOrigin())) {
+                        request.deny();
+                        return;
+                    }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                            == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(resources);
+                        return;
+                    }
+                    if (pendingMicrophoneRequest != null) {
+                        pendingMicrophoneRequest.deny();
+                    }
+                    pendingMicrophoneRequest = request;
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                            MICROPHONE_PERMISSION_CODE);
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (request == pendingMicrophoneRequest) {
+                    pendingMicrophoneRequest = null;
+                }
+            }
+
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                     FileChooserParams params) {
@@ -364,6 +412,13 @@ public class MainActivity extends Activity {
         "github.com",
         "release-assets.githubusercontent.com"
     );
+
+    private static boolean isForum(Uri origin) {
+        String host = origin.getHost();
+        return "https".equals(origin.getScheme()) && host != null
+                && (host.equalsIgnoreCase("jtechforums.org")
+                        || host.toLowerCase().endsWith(".jtechforums.org"));
+    }
 
     private static boolean isAllowed(String url) {
         String host = Uri.parse(url).getHost();
